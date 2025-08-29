@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Automix – dwie piosenki z płynnym przejściem</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .meter { height: 8px; background: #e5e7eb; border-radius: 9999px; overflow: hidden; }
+    .fill { height: 100%; width: 0%; background: linear-gradient(90deg, rgba(59,130,246,.9), rgba(99,102,241,.9)); }
+    .wave { width: 100%; height: 60px; background: #0b1220; border-radius: 12px; position: relative; }
+    canvas { width: 100%; height: 60px; display: block; }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-900 text-slate-100 antialiased">
+  <div class="max-w-5xl mx-auto p-6">
+    <header class="mb-6">
+      <h1 class="text-2xl md:text-3xl font-bold">Automix – dwa pliki audio z crossfadem</h1>
+      <p class="text-slate-300 mt-1">Wgraj dwa pliki, ustaw czas crossfadu i punkt przejścia. Możesz odsłuchać miks na żywo albo wyeksportować gotowy plik WAV.</p>
+    </header>
+
+    <section class="grid md:grid-cols-2 gap-6">
+      <div class="p-4 bg-slate-800/60 rounded-2xl shadow">
+        <h2 class="font-semibold text-lg mb-3">Utwór A</h2>
+        <input id="fileA" type="file" accept="audio/*" class="block w-full text-sm" />
+        <div class="mt-3 text-sm text-slate-300">Nazwa: <span id="nameA">—</span></div>
+        <div class="mt-3 meter"><div id="progA" class="fill"></div></div>
+        <div class="mt-3">Długość: <span id="durA">—</span></div>
+      </div>
+
+      <div class="p-4 bg-slate-800/60 rounded-2xl shadow">
+        <h2 class="font-semibold text-lg mb-3">Utwór B</h2>
+        <input id="fileB" type="file" accept="audio/*" class="block w-full text-sm" />
+        <div class="mt-3 text-sm text-slate-300">Nazwa: <span id="nameB">—</span></div>
+        <div class="mt-3 meter"><div id="progB" class="fill"></div></div>
+        <div class="mt-3">Długość: <span id="durB">—</span></div>
+      </div>
+    </section>
+
+    <section class="mt-6 p-4 bg-slate-800/60 rounded-2xl shadow space-y-4">
+      <h3 class="font-semibold text-lg">Ustawienia mixu</h3>
+      <div class="grid md:grid-cols-2 gap-4 text-sm">
+        <label class="block">Czas crossfadu (sekundy)
+          <input id="cfDur" type="number" value="8" min="2" max="60" class="mt-1 w-full rounded-xl bg-slate-900 border border-slate-700 p-2" />
+        </label>
+        <label class="block">Start przejścia (sekundy, -1 = połowa A)
+          <input id="mixAt" type="number" value="-1" class="mt-1 w-full rounded-xl bg-slate-900 border border-slate-700 p-2" />
+        </label>
+      </div>
+      <div class="flex gap-3">
+        <button id="playBtn" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500">▶️ Start Automix</button>
+        <button id="stopBtn" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500">⏹ Stop</button>
+        <button id="exportBtn" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500">💾 Eksportuj WAV</button>
+      </div>
+      <div id="status" class="text-slate-200 text-sm"></div>
+    </section>
+  </div>
+
+  <script>
+  const $ = (s)=>document.querySelector(s);
+  const ctx = new (window.AudioContext||window.webkitAudioContext)();
+  let buffers={A:null,B:null};
+  let sources={A:null,B:null};
+  let gains={A:null,B:null};
+
+  async function loadFile(file){
+    const arr = await file.arrayBuffer();
+    return await ctx.decodeAudioData(arr);
+  }
+
+  async function handleLoad(which,input,nameEl,durEl){
+    const file = input.files[0];
+    if(!file) return;
+    nameEl.textContent=file.name;
+    const buf=await loadFile(file);
+    buffers[which]=buf;
+    durEl.textContent=buf.duration.toFixed(1)+'s';
+  }
+
+  $('#fileA').addEventListener('change',()=>handleLoad('A',$('#fileA'),$('#nameA'),$('#durA')));
+  $('#fileB').addEventListener('change',()=>handleLoad('B',$('#fileB'),$('#nameB'),$('#durB')));
+
+  function stopPlayback(){
+    try{sources.A && sources.A.stop();}catch(e){}
+    try{sources.B && sources.B.stop();}catch(e){}
+    sources={A:null,B:null};
+    $('#status').textContent='Zatrzymano.';
+  }
+
+  $('#playBtn').addEventListener('click',async()=>{
+    if(!buffers.A||!buffers.B){$('#status').textContent='Wgraj oba pliki!';return;}
+    await ctx.resume();
+    stopPlayback();
+    const gA=ctx.createGain();
+    const gB=ctx.createGain();
+    gA.connect(ctx.destination);
+    gB.connect(ctx.destination);
+    sources.A=ctx.createBufferSource();
+    sources.B=ctx.createBufferSource();
+    sources.A.buffer=buffers.A;
+    sources.B.buffer=buffers.B;
+    sources.A.connect(gA);
+    sources.B.connect(gB);
+    gains={A:gA,B:gB};
+
+    const cfDur=Number($('#cfDur').value)||8;
+    let mixAt=Number($('#mixAt').value);
+    if(mixAt===-1){mixAt=buffers.A.duration/2;}
+
+    const now=ctx.currentTime;
+    sources.A.start(now);
+    gA.gain.setValueAtTime(1,now);
+
+    const startB=now+mixAt;
+    sources.B.start(startB);
+    gB.gain.setValueAtTime(0,startB);
+    gB.gain.linearRampToValueAtTime(1,startB+cfDur);
+    gA.gain.linearRampToValueAtTime(0,startB+cfDur);
+
+    $('#status').textContent=`Odtwarzanie: crossfade w ${mixAt.toFixed(1)}s przez ${cfDur}s.`;
+  });
+
+  $('#stopBtn').addEventListener('click',stopPlayback);
+
+  $('#exportBtn').addEventListener('click',async()=>{
+    if(!buffers.A||!buffers.B){$('#status').textContent='Wgraj oba pliki!';return;}
+    const cfDur=Number($('#cfDur').value)||8;
+    let mixAt=Number($('#mixAt').value);
+    if(mixAt===-1){mixAt=buffers.A.duration/2;}
+
+    const lengthSec=Math.max(buffers.A.duration,mixAt+buffers.B.duration);
+    const offline=new OfflineAudioContext(2,44100*lengthSec,44100);
+    const srcA=offline.createBufferSource();
+    const srcB=offline.createBufferSource();
+    srcA.buffer=buffers.A;
+    srcB.buffer=buffers.B;
+    const gA=offline.createGain();
+    const gB=offline.createGain();
+    srcA.connect(gA).connect(offline.destination);
+    srcB.connect(gB).connect(offline.destination);
+    srcA.start(0);
+    gA.gain.setValueAtTime(1,0);
+    srcB.start(mixAt);
+    gB.gain.setValueAtTime(0,mixAt);
+    gB.gain.linearRampToValueAtTime(1,mixAt+cfDur);
+    gA.gain.linearRampToValueAtTime(0,mixAt+cfDur);
+    const rendered=await offline.startRendering();
+    const wav=audioBufferToWav(rendered);
+    const blob=new Blob([wav],{type:'audio/wav'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url; a.download='automix.wav'; a.click();
+    URL.revokeObjectURL(url);
+    $('#status').textContent='Wyeksportowano automix.wav';
+  });
+
+  function audioBufferToWav(buffer){
+    const numOfChan=buffer.numberOfChannels,
+          length=buffer.length*numOfChan*2+44,
+          out=new ArrayBuffer(length),
+          view=new DataView(out),
+          channels=[],
+          sampleRate=buffer.sampleRate;
+    let offset=0,pos=0;
+    function setUint16(d){view.setUint16(pos,d,true);pos+=2;}
+    function setUint32(d){view.setUint32(pos,d,true);pos+=4;}
+    setUint32(0x46464952);
+    setUint32(length-8);
+    setUint32(0x45564157);
+    setUint32(0x20746d66);
+    setUint32(16);
+    setUint16(1);
+    setUint16(numOfChan);
+    setUint32(sampleRate);
+    setUint32(sampleRate*2*numOfChan);
+    setUint16(numOfChan*2);
+    setUint16(16);
+    setUint32(0x61746164);
+    setUint32(length-44);
+    for(let i=0;i<buffer.numberOfChannels;i++)channels.push(buffer.getChannelData(i));
+    while(pos<length){
+      for(let i=0;i<numOfChan;i++){
+        let sample=Math.max(-1,Math.min(1,channels[i][offset]));
+        sample=sample<0?sample*0x8000:sample*0x7fff;
+        view.setInt16(pos,sample,true);
+        pos+=2;
+      }
+      offset++;
+    }
+    return out;
+  }
+  </script>
+</body>
+</html>
